@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MyMiJia</string>
+
+    <string name="login_title">扫码登录米家</string>
+    <string name="login_generating">正在生成二维码…</string>
+    <string name="login_waiting">等待扫码…</string>
+    <string name="login_scan_hint">请用手机米家 App 扫码登录</string>
+    <string name="login_refresh_qr">刷新二维码</string>
+    <string name="login_qr_failed">二维码生成失败，请重试</string>
+
+    <string name="control_title">米家手动控制</string>
+    <string name="control_run">执行</string>
+    <string name="control_executed">已执行</string>
+    <string name="loading">正在加载手动控制…</string>
+    <string name="retry">重试</string>
+    <string name="no_controls">没有找到手动控制</string>
+
+    <string name="action_refresh">刷新</string>
+    <string name="action_logout">退出登录</string>
+    <string name="logout_confirm">确定退出当前小米账号？</string>
+
+    <string name="error_network">网络连接失败，请检查手表网络</string>
+    <string name="error_need_verification">需要在手机上完成安全验证后再登录</string>
+    <string name="error_login_expired">登录已失效，请重新登录</string>
+    <string name="error_business">米家返回错误（%1$d）</string>
+    <string name="error_unknown">操作失败，请重试</string>
+</resources>
