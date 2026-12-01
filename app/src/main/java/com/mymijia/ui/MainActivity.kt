@@ -8,6 +8,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.mymijia.R
+import com.mymijia.data.ControlCache
+import com.mymijia.data.ControlSnapshot
+import com.mymijia.data.HomeRef
 import com.mymijia.data.MiHomeRepository
 import com.mymijia.data.SessionStore
 import com.mymijia.databinding.ActivityMainBinding
@@ -28,6 +31,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private val sessionStore by lazy { SessionStore(this) }
+    private val controlCache by lazy { ControlCache(this) }
     private val repository by lazy { MiHomeRepository() }
 
     private var currentUser: MiotUser? = null
@@ -48,8 +52,15 @@ class MainActivity : AppCompatActivity() {
             showLogin()
         } else {
             currentUser = savedUser
-            showControls()
-            loadControls()
+            // Show the last known list right away; refresh it in the background.
+            val cached = controlCache.read(savedUser.userId)
+            val hasCachedControls = cached?.controls?.isNotEmpty() == true
+            showControls(loading = !hasCachedControls)
+            if (cached != null && hasCachedControls) {
+                controls = cached.controls
+                adapter?.submit(controls)
+            }
+            loadControls(cachedHomes = cached?.homes, showSpinner = !hasCachedControls)
         }
     }
 
@@ -153,7 +164,7 @@ class MainActivity : AppCompatActivity() {
 
     // ----- Manual controls -----
 
-    private fun showControls() {
+    private fun showControls(loading: Boolean = true) {
         binding.container.removeAllViews()
 
         val view = ViewControlsBinding.inflate(layoutInflater, binding.container, false)
@@ -171,10 +182,13 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        setLoading(view, true)
+        if (loading) setLoading(view, true) else view.statusBox.visibility = View.GONE
     }
 
-    private fun loadControls() {
+    private fun loadControls(
+        cachedHomes: List<HomeRef>? = null,
+        showSpinner: Boolean = true,
+    ) {
         val user = currentUser ?: run {
             showLogin()
             return
@@ -183,10 +197,10 @@ class MainActivity : AppCompatActivity() {
         val view = controlsView ?: return
 
         loading = true
-        setLoading(view, true)
+        if (showSpinner) setLoading(view, true)
 
         lifecycleScope.launch {
-            val result = repository.loadManualControls(user)
+            val result = repository.loadManualControls(user, cachedHomes)
             loading = false
             if (isFinishing || isDestroyed) return@launch
             val currentView = controlsView ?: return@launch
@@ -194,6 +208,14 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess { loaded ->
                 currentUser = loaded.user
                 sessionStore.write(loaded.user)
+                controlCache.write(
+                    ControlSnapshot(
+                        userId = loaded.user.userId,
+                        savedAt = System.currentTimeMillis(),
+                        homes = loaded.homes,
+                        controls = loaded.controls,
+                    )
+                )
                 controls = loaded.controls
                 adapter?.submit(controls)
                 if (controls.isEmpty()) {
@@ -204,16 +226,18 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 if (isAuthFailure(error)) {
                     sessionStore.clear()
+                    controlCache.clear()
                     currentUser = null
                     controls = emptyList()
                     showLogin()
                     Toast.makeText(this@MainActivity, R.string.error_login_expired, Toast.LENGTH_SHORT)
                         .show()
-                } else {
+                } else if (controls.isEmpty()) {
                     controls = emptyList()
                     adapter?.submit(emptyList())
                     showStatus(currentView, loadErrorText(error), showRetry = true)
                 }
+                // Otherwise keep showing the cached list; the refresh just failed.
             }
         }
     }
@@ -283,6 +307,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.action_logout) { _, _ ->
                 repository.close()
                 sessionStore.clear()
+                controlCache.clear()
                 currentUser = null
                 controls = emptyList()
                 showLogin()
@@ -293,18 +318,23 @@ class MainActivity : AppCompatActivity() {
 
     // ----- Helpers -----
 
-    private fun isAuthFailure(error: Throwable?): Boolean =
-        error is MiotAuthException ||
-            (error is MiotBusinessException && error.code == 401)
+    private fun Throwable.causes(): Sequence<Throwable> = generateSequence(this) { it.cause }
 
-    private fun loadErrorText(error: Throwable?): String = when (error) {
-        null -> getString(R.string.error_unknown)
-        is MiotAuthException -> getString(R.string.error_login_expired)
-        is MiotBusinessException -> when (error.code) {
-            401 -> getString(R.string.error_login_expired)
-            else -> getString(R.string.error_business, error.code)
+    private fun isAuthFailure(error: Throwable?): Boolean = error?.causes()?.any {
+        it is MiotAuthException || (it is MiotBusinessException && it.code == 401)
+    } == true
+
+    private fun loadErrorText(error: Throwable?): String {
+        if (error == null) return getString(R.string.error_unknown)
+        for (e in error.causes()) {
+            when {
+                e is MiotAuthException -> return getString(R.string.error_login_expired)
+                e is MiotBusinessException && e.code == 401 ->
+                    return getString(R.string.error_login_expired)
+                e is MiotBusinessException -> return getString(R.string.error_business, e.code)
+                e is IOException -> return getString(R.string.error_network)
+            }
         }
-        is IOException -> getString(R.string.error_network)
-        else -> getString(R.string.error_unknown)
+        return getString(R.string.error_unknown)
     }
 }
