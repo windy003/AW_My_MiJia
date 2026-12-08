@@ -145,6 +145,11 @@ class MiotLoginProviderImpl(
         }
         val data = getLocation(mapOf("Cookie" to cookieHeader)).getOrThrow()
         val location = data.location
+        // A code-0 answer without a location/security token means the passToken
+        // is no longer usable; only a fresh QR login can recover.
+        if (location.isBlank() || data.ssecurity.isBlank()) {
+            throw MiotAuthException.tokenExpired()
+        }
         val serviceToken = getServiceToken(location).getOrThrow()
         miotUser.copy(
             ssecurity = data.ssecurity,

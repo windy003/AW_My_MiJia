@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import miwu.miot.client.MiotClientSession
 import miwu.miot.exception.MiotAuthException
@@ -29,6 +31,9 @@ class MiHomeRepository(
     private val sessionLock = Any()
     private var session: MiotClientSession? = null
     private var sessionUserId: String? = null
+
+    /** Serializes serviceToken renewals; several requests can hit 401 at once. */
+    private val renewLock = Mutex()
 
     data class LoadResult(
         val user: MiotUser,
@@ -65,12 +70,13 @@ class MiHomeRepository(
             throw e
         } catch (e: Throwable) {
             // Only an expired service token is worth refreshing and retrying.
-            if (!isAuthFailure(e)) return@withContext Result.failure(e)
-            val refreshed = loginProvider.refreshServiceToken(user).getOrNull()
-                ?: return@withContext Result.failure(e)
-            close()
+            if (!e.isAuthFailure()) return@withContext Result.failure(e)
+            val renewal = renew(user)
+            if (renewal.isFailure) {
+                return@withContext Result.failure(renewal.exceptionOrNull()!!)
+            }
             try {
-                Result.success(fetch(refreshed, cachedHomes))
+                Result.success(fetch(renewal.getOrThrow(), cachedHomes))
             } catch (retry: CancellationException) {
                 throw retry
             } catch (retry: Throwable) {
@@ -79,14 +85,60 @@ class MiHomeRepository(
         }
     }
 
-    suspend fun runControl(user: MiotUser, control: ManualControl): Result<Unit> =
+    /**
+     * Runs one manual control. Returns the user that was used, refreshed when
+     * the service token had expired, so the caller can persist it.
+     */
+    suspend fun runControl(user: MiotUser, control: ManualControl): Result<MiotUser> =
         withContext(io) {
-            runCatching {
-                sessionFor(user).homeClient
-                    .runScene(control.homeId, control.ownerUid, control.scene)
-                    .getOrThrow()
+            try {
+                runScene(user, control)
+                Result.success(user)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!e.isAuthFailure()) return@withContext Result.failure(e)
+                val renewal = renew(user)
+                if (renewal.isFailure) {
+                    return@withContext Result.failure(renewal.exceptionOrNull()!!)
+                }
+                val refreshed = renewal.getOrThrow()
+                try {
+                    runScene(refreshed, control)
+                    Result.success(refreshed)
+                } catch (retry: CancellationException) {
+                    throw retry
+                } catch (retry: Throwable) {
+                    Result.failure(retry)
+                }
             }
         }
+
+    private suspend fun runScene(user: MiotUser, control: ManualControl) {
+        sessionFor(user).homeClient
+            .runScene(control.homeId, control.ownerUid, control.scene)
+            .getOrThrow()
+    }
+
+    /**
+     * Exchanges the stored passToken for a fresh serviceToken.
+     *
+     * If Xiaomi rejects the passToken the session is dead and only a new QR
+     * login can fix it, so the failure is reported as an auth error. Network
+     * failures are passed through untouched: an offline watch must not lose
+     * its login.
+     */
+    private suspend fun renew(user: MiotUser): Result<MiotUser> = renewLock.withLock {
+        try {
+            val refreshed = loginProvider.refreshServiceToken(user).getOrThrow()
+            close()
+            Result.success(refreshed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(if (e.isNetworkFailure()) e else MiotAuthException.tokenExpired(e))
+        }
+    }
 
     fun close() {
         synchronized(sessionLock) {
@@ -166,13 +218,6 @@ class MiHomeRepository(
         SceneFetch(controls, successCount, staleHomes, lastError)
     }
 
-    private fun Throwable.causes(): Sequence<Throwable> = generateSequence(this) { it.cause }
-
-    private fun isAuthFailure(error: Throwable?): Boolean = error?.causes()?.any {
-        it is MiotAuthException || (it is MiotBusinessException && it.code == 401)
-    } == true
-
-    private fun isStaleHomeFailure(error: Throwable): Boolean = error.causes().any {
-        it is MiotBusinessException && it.code != 401
-    }
+    private fun isStaleHomeFailure(error: Throwable): Boolean =
+        !error.isAuthFailure() && error.causes().any { it is MiotBusinessException }
 }

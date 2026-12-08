@@ -13,17 +13,19 @@ import com.mymijia.data.ControlSnapshot
 import com.mymijia.data.HomeRef
 import com.mymijia.data.MiHomeRepository
 import com.mymijia.data.SessionStore
+import com.mymijia.data.causes
+import com.mymijia.data.isAuthFailure
+import com.mymijia.data.isNetworkFailure
+import com.mymijia.data.needsVerification
 import com.mymijia.databinding.ActivityMainBinding
 import com.mymijia.databinding.ViewControlsBinding
 import com.mymijia.databinding.ViewLoginBinding
 import com.mymijia.model.ManualControl
-import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import miwu.miot.exception.MiotAuthException
 import miwu.miot.exception.MiotBusinessException
 import miwu.miot.model.MiotUser
 
@@ -154,12 +156,12 @@ class MainActivity : AppCompatActivity() {
         view.retry.visibility = View.VISIBLE
     }
 
-    private fun qrErrorText(error: Throwable?): String = when (error) {
-        null -> getString(R.string.error_unknown)
-        is MiotBusinessException -> getString(R.string.error_business, error.code)
-        is MiotAuthException -> getString(R.string.error_login_expired)
-        is IOException -> getString(R.string.error_network)
-        else -> getString(R.string.login_qr_failed)
+    private fun qrErrorText(error: Throwable?): String = when {
+        error == null -> getString(R.string.error_unknown)
+        error.needsVerification() -> getString(R.string.error_need_verification)
+        error.isAuthFailure() -> getString(R.string.error_login_expired)
+        error.isNetworkFailure() -> getString(R.string.error_network)
+        else -> businessText(error) ?: getString(R.string.login_qr_failed)
     }
 
     // ----- Manual controls -----
@@ -224,7 +226,7 @@ class MainActivity : AppCompatActivity() {
                     currentView.statusBox.visibility = View.GONE
                 }
             }.onFailure { error ->
-                if (isAuthFailure(error)) {
+                if (error.isAuthFailure()) {
                     sessionStore.clear()
                     controlCache.clear()
                     currentUser = null
@@ -250,13 +252,17 @@ class MainActivity : AppCompatActivity() {
             val result = repository.runControl(user, control)
             runningKeys.remove(control.key)
             if (isFinishing || isDestroyed) return@launch
-            result.onSuccess {
+            result.onSuccess { refreshed ->
+                currentUser = refreshed
+                sessionStore.write(refreshed)
                 Toast.makeText(this@MainActivity, R.string.control_executed, Toast.LENGTH_SHORT)
                     .show()
             }.onFailure { error ->
-                if (isAuthFailure(error)) {
+                if (error.isAuthFailure()) {
                     sessionStore.clear()
+                    controlCache.clear()
                     currentUser = null
+                    controls = emptyList()
                     showLogin()
                     Toast.makeText(this@MainActivity, R.string.error_login_expired, Toast.LENGTH_SHORT)
                         .show()
@@ -318,23 +324,16 @@ class MainActivity : AppCompatActivity() {
 
     // ----- Helpers -----
 
-    private fun Throwable.causes(): Sequence<Throwable> = generateSequence(this) { it.cause }
-
-    private fun isAuthFailure(error: Throwable?): Boolean = error?.causes()?.any {
-        it is MiotAuthException || (it is MiotBusinessException && it.code == 401)
-    } == true
-
-    private fun loadErrorText(error: Throwable?): String {
-        if (error == null) return getString(R.string.error_unknown)
-        for (e in error.causes()) {
-            when {
-                e is MiotAuthException -> return getString(R.string.error_login_expired)
-                e is MiotBusinessException && e.code == 401 ->
-                    return getString(R.string.error_login_expired)
-                e is MiotBusinessException -> return getString(R.string.error_business, e.code)
-                e is IOException -> return getString(R.string.error_network)
-            }
-        }
-        return getString(R.string.error_unknown)
+    private fun loadErrorText(error: Throwable?): String = when {
+        error == null -> getString(R.string.error_unknown)
+        error.needsVerification() -> getString(R.string.error_need_verification)
+        error.isAuthFailure() -> getString(R.string.error_login_expired)
+        error.isNetworkFailure() -> getString(R.string.error_network)
+        else -> businessText(error) ?: getString(R.string.error_unknown)
     }
+
+    private fun businessText(error: Throwable): String? =
+        error.causes().firstNotNullOfOrNull { cause ->
+            (cause as? MiotBusinessException)?.let { getString(R.string.error_business, it.code) }
+        }
 }

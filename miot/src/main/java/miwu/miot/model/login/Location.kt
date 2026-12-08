@@ -11,18 +11,25 @@ data class Location(
     @SerialName("sid") val sid: String? = "",
     @SerialName("_sign") val sign: String? = "",
     @SerialName("callback") val callback: String? = "",
-    @SerialName("location") val location: String,
-    @SerialName("ssecurity") val ssecurity: String
+    @SerialName("location") val location: String = "",
+    @SerialName("ssecurity") val ssecurity: String = ""
 ) {
+    /**
+     * Xiaomi answers a rejected passToken with a non-zero [code] and no
+     * usable location/ssecurity. Mapping that to [MiotAuthException] lets the
+     * app distinguish "session expired" from a network or parse failure.
+     */
     fun getOrThrowAuthException(): Location {
-        throw when (code) {
+        val exception = when (code) {
+            0 -> null
             20003 -> MiotAuthException("Invalid UserName")
             22009 -> MiotAuthException("Package Name Denied Exception")
-            70002 -> MiotAuthException.invalidCredentials()
-            70016 -> MiotAuthException.invalidCredentials()
-            81003 -> MiotAuthException.needVerification()
-            87001 -> MiotAuthException.needVerification()
-            else -> null
-        } ?: return this
+            70002, 70016 -> MiotAuthException.invalidCredentials()
+            81003, 87001 -> MiotAuthException.needVerification()
+            1010 -> MiotAuthException.tokenExpired()
+            else -> MiotAuthException("serviceLogin failed with code $code")
+        }
+        if (exception != null) throw exception
+        return this
     }
 }
