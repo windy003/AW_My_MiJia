@@ -255,8 +255,11 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess { refreshed ->
                 currentUser = refreshed
                 sessionStore.write(refreshed)
-                Toast.makeText(this@MainActivity, R.string.control_executed, Toast.LENGTH_SHORT)
-                    .show()
+                Toast.makeText(
+                    this@MainActivity,
+                    control.name.ifBlank { getString(R.string.control_executed) },
+                    Toast.LENGTH_SHORT
+                ).show()
             }.onFailure { error ->
                 if (error.isAuthFailure()) {
                     sessionStore.clear()
